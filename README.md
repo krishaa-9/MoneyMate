@@ -1,109 +1,82 @@
 # MoneyMate
 
-![CI](https://github.com/krishaa-9/expense-manager/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/krishaa-9/MoneyMate/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A command-line application to track personal expenses, set monthly category budgets, and view spending reports. Built with Python and SQLite — **zero runtime dependencies**.
+MoneyMate tracks expenses, monthly category budgets, and spending reports. It includes a Python CLI and a Streamlit dashboard, both backed by the same SQLite-based business logic.
 
-> Software Engineering Implementation Project
+## Features
 
-## ✨ Features
+- Add, edit, delete, filter, and search expenses
+- Set and monitor monthly category budgets
+- Dashboard metrics for total and monthly spending, remaining budget, and expense counts
+- Interactive monthly and category spending charts
+- Import and export CSV files
+- Integer-cent accounting to avoid floating-point money errors
+- A sample, session-isolated browser workspace for public demonstrations
+- Existing command-line interface and automated tests
 
-- **CRUD** – add, list, edit and delete expenses
-- **Filtering** – by category, month, date range, or description keyword
-- **Budgets** – set monthly limits per category with usage bars and over-budget alerts
-- **Reports** – category breakdown with percentages, and year-wise monthly totals
-- **CSV import / export** – back up your data or move it to Excel
-- **Accurate money handling** – amounts stored as integer cents (no floating-point errors)
-- **Input validation** – clear error messages for bad amounts, dates and categories
-- **Tested** – 14 automated tests + GitHub Actions CI
+## Local setup
 
-## 🚀 Quick Start
+Requires Python 3.9 or newer.
 
 ```bash
-git clone https://github.com/krishaa-9/personal-expense-manager.git
-cd personal-expense-manager
+git clone https://github.com/krishaa-9/MoneyMate.git
+cd MoneyMate
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+python -m pip install -r requirements.txt
+```
+
+### Start the web app
+
+```bash
+streamlit run streamlit_app.py
+```
+
+The browser app starts with sample expenses and budgets. It stores data in an in-memory SQLite database scoped to the current Streamlit session; each visitor gets a separate workspace. Data is temporary and is cleared when that session ends. Use the Expenses page to download a CSV backup before leaving. The public demo is not intended for sensitive financial records.
+
+### Use the CLI
+
+The CLI remains available and stores data persistently in `~/.expense_manager/expenses.db` by default. Choose another database with `--db`.
+
+```bash
 python -m expense_manager --help
-```
-
-Requires Python 3.9+. For running tests: `pip install -r requirements.txt`.
-
-## 📖 Usage
-
-```bash
-# Add expenses (amount, category, optional description/date)
-python -m expense_manager add 450 food -d "Groceries" --date 2026-10-02
-python -m expense_manager add 1500 rent
-
-# List and filter
+python -m expense_manager add 45.50 groceries -d "Weekly shop"
 python -m expense_manager list
-python -m expense_manager list -c food -m 2026-10
-python -m expense_manager list -s "bus"
-
-# Edit / delete
-python -m expense_manager edit 1 --amount 475
-python -m expense_manager delete 2
-
-# Budgets
-python -m expense_manager budget set food 500
-python -m expense_manager budget status -m 2026-10
-python -m expense_manager budget remove food
-
-# Reports
-python -m expense_manager report -m 2026-10
-python -m expense_manager report --yearly 2026
-
-# CSV
-python -m expense_manager export backup.csv
-python -m expense_manager import backup.csv
+python -m expense_manager budget set groceries 400
+python -m expense_manager report
 ```
 
-Use `--db path/to/file.db` to choose a database file (default: `~/.expense_manager/expenses.db`).
+See the CLI help and [docs/DESIGN.md](docs/DESIGN.md) for additional commands and architecture notes.
 
-### Sample output
-
-```
-$ python -m expense_manager budget status -m 2026-10
-food          [####################]  114.0%  570.00 / 500.00  OVER BUDGET!
-transport     [################....]   80.0%  800.00 / 1,000.00
-
-$ python -m expense_manager report -m 2026-10
-Spending report (2026-10)
-rent               1,500.00   52.3% [##########..........]
-transport            800.00   27.9% [#####...............]
-food                 570.00   19.9% [###.................]
-TOTAL              2,870.00
-```
-
-## 🏗️ Architecture
-
-Layered design with separation of concerns:
-
-```
-expense_manager/
-├── cli.py        # Presentation layer – argument parsing & output
-├── services.py   # Business logic – validation, budgets, reports
-├── models.py     # Domain objects & money helpers
-└── database.py   # Persistence layer – SQLite schema & connection
-```
-
-See [docs/DESIGN.md](docs/DESIGN.md) for requirements, use cases, ER diagram and test plan.
-
-## 🧪 Running Tests
+### Run tests
 
 ```bash
-pip install -r requirements.txt
-pytest -v
+python -m pytest -v
 ```
 
-## 🔮 Future Enhancements
+## Deploy to Streamlit Community Cloud
 
-- Web UI (Flask / React) and charts
-- Recurring expenses & income tracking
-- Multi-user support with authentication
-- Currency conversion
+1. Push this project to a GitHub repository you control.
+2. In [Streamlit Community Cloud](https://share.streamlit.io/), create an app and select the repository, branch, and `streamlit_app.py` as the main file.
+3. Deploy. No secrets or external database are required for the session-isolated demo.
 
-## 📄 License
+The web app deliberately does not use the CLI's home-directory database: public visitors cannot read or modify each other's workspace. Browser data is ephemeral, so visitors should export CSV backups they want to retain. The CLI continues to use its normal local persistent SQLite database.
+
+## Project layout
+
+```text
+streamlit_app.py       # Streamlit pages and session-scoped workspace
+expense_manager/
+  cli.py               # Command-line interface
+  services.py          # Shared expense, budget, reporting, and CSV logic
+  models.py            # Domain models and money helpers
+  database.py          # SQLite schema and connection helper
+tests/                 # Service and CLI tests
+```
+
+## License
 
 MIT – see [LICENSE](LICENSE).

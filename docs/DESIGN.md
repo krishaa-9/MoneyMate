@@ -20,9 +20,9 @@ People often lose track of where their money goes. This project provides a light
 | ID | Requirement |
 |----|-------------|
 | NFR1 | Monetary values must be exact (integer cents) |
-| NFR2 | Data persists locally between sessions (SQLite) |
+| NFR2 | CLI data persists locally between sessions; the public web workspace is session-isolated and ephemeral (SQLite) |
 | NFR3 | Invalid input yields clear errors, never a crash |
-| NFR4 | No third-party runtime dependencies |
+| NFR4 | Core CLI and service logic use only the Python standard library; the optional Streamlit UI uses third-party presentation and charting dependencies |
 | NFR5 | Core logic covered by automated tests |
 
 ## 3. Use Cases

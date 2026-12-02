@@ -23,12 +23,12 @@ CREATE TABLE IF NOT EXISTS budgets (
 """
 
 
-def connect(path=None):
-    """Open (and initialise) the database. Pass ':memory:' for tests."""
+def connect(path=None, check_same_thread=True):
+    """Open and initialise the database; pass ':memory:' for ephemeral data."""
     path = str(path) if path is not None else str(DEFAULT_DB)
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn

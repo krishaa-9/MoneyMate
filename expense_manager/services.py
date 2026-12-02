@@ -36,8 +36,8 @@ def _row_to_expense(r) -> Expense:
 
 
 class ExpenseManager:
-    def __init__(self, db_path=None):
-        self.conn = connect(db_path)
+    def __init__(self, db_path=None, check_same_thread=True):
+        self.conn = connect(db_path, check_same_thread=check_same_thread)
 
     # ---------- CRUD ----------
     def add_expense(self, amount, category, description="", date=None) -> Expense:
