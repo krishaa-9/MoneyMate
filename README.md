@@ -4,42 +4,84 @@
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-MoneyMate tracks expenses, monthly category budgets, and spending reports. It includes a Python CLI and a Streamlit dashboard, both backed by the same SQLite-based business logic.
+MoneyMate combines a multi-user Streamlit personal-finance app with the original Python CLI. The web app stores accounts, expenses, and monthly budgets in PostgreSQL. The CLI continues to use its local SQLite database.
 
 ## Features
 
-- Add, edit, delete, filter, and search expenses
-- Set and monitor monthly category budgets
-- Dashboard metrics for total and monthly spending, remaining budget, and expense counts
-- Interactive monthly and category spending charts
-- Import and export CSV files
+- Argon2id password hashing, validated registration, login, logout, and idle session expiration
+- User-scoped expenses, budgets, reports, and CSV import/export
+- PostgreSQL row-level security plus user-scoped service queries
+- Dashboard metrics, interactive category and monthly charts, and responsive dark-theme layouts
 - Integer-cent accounting to avoid floating-point money errors
-- A sample, session-isolated browser workspace for public demonstrations
-- Existing command-line interface and automated tests
+- Existing CLI and service test suite
 
-## Local setup
+## Requirements
 
-Requires Python 3.9 or newer.
+- Python 3.9+
+- PostgreSQL 14+ for the web app
+
+Install the Python dependencies:
 
 ```bash
-git clone https://github.com/krishaa-9/MoneyMate.git
-cd MoneyMate
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
 ```
 
-### Start the web app
+## PostgreSQL setup
+
+Create a dedicated, non-superuser role and database. For a self-managed PostgreSQL server, connect as an administrator with `psql` and run:
+
+```sql
+CREATE ROLE moneymate_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+CREATE DATABASE moneymate OWNER moneymate_app;
+```
+
+Set the role password with `\password moneymate_app` inside `psql` so the password is not embedded in shell history. A managed PostgreSQL provider can supply the database, user, password, host, and port instead. The app creates its `users`, `expenses`, `budgets`, indexes, and row-level-security policies on first startup. The database role must be allowed to create tables, indexes, and policies in the target database; do not use a superuser or a role with `BYPASSRLS`.
+
+Use a URL-encoded password in the connection URL:
+
+```text
+postgresql://moneymate_app:URL_ENCODED_PASSWORD@DB_HOST:5432/moneymate?sslmode=require
+```
+
+### Local Streamlit Secrets
+
+Create `.streamlit/secrets.toml` in the project root:
+
+```toml
+[database]
+url = "postgresql://moneymate_app:URL_ENCODED_PASSWORD@DB_HOST:5432/moneymate?sslmode=require"
+```
+
+The `.streamlit/secrets.toml` file is ignored by Git. Keep it private and never commit database credentials. For local environments that inject environment variables, `DATABASE_URL` can be used instead.
+
+### Streamlit Community Cloud
+
+1. Create a PostgreSQL 14+ database and a dedicated non-superuser application role.
+2. Deploy the repository in [Streamlit Community Cloud](https://share.streamlit.io/) with `streamlit_app.py` as the main file.
+3. In the app's **Settings → Secrets**, add the same TOML configuration:
+
+   ```toml
+   [database]
+   url = "postgresql://moneymate_app:URL_ENCODED_PASSWORD@DB_HOST:5432/moneymate?sslmode=require"
+   ```
+
+4. Restart the app. It creates the required tables and row-level-security policies automatically.
+
+Every expense and budget is associated with its account. The application scopes queries by the authenticated account ID, and PostgreSQL row-level security independently enforces the same boundary. Login sessions are server-side and expire after 30 minutes of inactivity. Users should still sign out on shared devices.
+
+## Run the web app
+
+After configuring a PostgreSQL URL:
 
 ```bash
 streamlit run streamlit_app.py
 ```
 
-The browser app starts with sample expenses and budgets. It stores data in an in-memory SQLite database scoped to the current Streamlit session; each visitor gets a separate workspace. Data is temporary and is cleared when that session ends. Use the Expenses page to download a CSV backup before leaving. The public demo is not intended for sensitive financial records.
+## Use the CLI
 
-### Use the CLI
-
-The CLI remains available and stores data persistently in `~/.expense_manager/expenses.db` by default. Choose another database with `--db`.
+The CLI remains independent of the web app's account database. It stores data persistently in `~/.expense_manager/expenses.db` by default; select a different local SQLite file with `--db`.
 
 ```bash
 python -m expense_manager --help
@@ -49,32 +91,25 @@ python -m expense_manager budget set groceries 400
 python -m expense_manager report
 ```
 
-See the CLI help and [docs/DESIGN.md](docs/DESIGN.md) for additional commands and architecture notes.
-
-### Run tests
+## Tests
 
 ```bash
 python -m pytest -v
 ```
 
-## Deploy to Streamlit Community Cloud
-
-1. Push this project to a GitHub repository you control.
-2. In [Streamlit Community Cloud](https://share.streamlit.io/), create an app and select the repository, branch, and `streamlit_app.py` as the main file.
-3. Deploy. No secrets or external database are required for the session-isolated demo.
-
-The web app deliberately does not use the CLI's home-directory database: public visitors cannot read or modify each other's workspace. Browser data is ephemeral, so visitors should export CSV backups they want to retain. The CLI continues to use its normal local persistent SQLite database.
+The authentication and account-isolation tests use temporary SQLite databases. The production web application requires PostgreSQL.
 
 ## Project layout
 
 ```text
-streamlit_app.py       # Streamlit pages and session-scoped workspace
+streamlit_app.py       # Authenticated Streamlit app and dashboard
 expense_manager/
-  cli.py               # Command-line interface
-  services.py          # Shared expense, budget, reporting, and CSV logic
-  models.py            # Domain models and money helpers
-  database.py          # SQLite schema and connection helper
-tests/                 # Service and CLI tests
+  auth.py              # Registration and Argon2 password verification
+  postgres.py          # PostgreSQL schema, RLS, and connection adapter
+  cli.py               # Original command-line interface
+  services.py          # Expense, budget, reporting, and CSV logic
+  database.py          # SQLite and PostgreSQL connection selection
+tests/                 # CLI, service, authentication, and isolation tests
 ```
 
 ## License

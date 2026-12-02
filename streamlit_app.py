@@ -1,15 +1,22 @@
-"""Streamlit interface for MoneyMate's session-isolated expense workspace."""
+"""Authenticated multi-user Streamlit app for MoneyMate."""
 from datetime import date
+import hashlib
+import os
 from pathlib import Path
 import tempfile
+import time
 
 import pandas as pd
 import plotly.express as px
+import psycopg
 import streamlit as st
 
+from expense_manager.auth import AuthService
 from expense_manager.models import fmt
 from expense_manager.services import ExpenseManager
 
+
+SESSION_IDLE_TIMEOUT = 30 * 60
 
 st.set_page_config(
     page_title="MoneyMate",
@@ -22,6 +29,7 @@ st.markdown(
     """
     <style>
     .block-container { max-width: 1440px; padding-top: 2rem; padding-bottom: 3rem; }
+    .auth-kicker { color: #a5b4fc; font-size: .85rem; letter-spacing: .12em; font-weight: 700; }
     [data-testid="stMetric"] {
         background: linear-gradient(145deg, #202b3c 0%, #151d2b 100%) !important;
         border: 1px solid #334155 !important;
@@ -55,55 +63,100 @@ st.markdown(
 )
 
 
+def _configured_database_url():
+    environment_url = os.environ.get("DATABASE_URL")
+    if environment_url:
+        return environment_url
+    try:
+        database_secrets = st.secrets.get("database", {})
+    except FileNotFoundError:
+        return None
+    return database_secrets.get("url") if hasattr(database_secrets, "get") else None
+
+
+@st.cache_resource
+def _cached_auth_service(database_url):
+    return AuthService(database_url)
+
+
+def _clear_auth_session():
+    current = st.session_state.get("manager")
+    if current is not None:
+        current.close()
+    private_state = {
+        "account",
+        "manager",
+        "auth_database_fingerprint",
+        "last_activity",
+        "pending_delete_id",
+        "login_password",
+        "login_email",
+        "auth_page",
+        "signup_name",
+        "signup_email",
+        "signup_password",
+        "signup_password_confirmation",
+        "dashboard_month",
+        "expense_filter_category",
+        "expense_filter_month",
+        "expense_filter_search",
+        "expense_filter_start",
+        "expense_filter_end",
+        "expense_to_manage",
+        "expense_csv_upload",
+        "csv_export_bytes",
+        "csv_export_count",
+        "budget_month",
+        "budget_to_remove",
+        "report_year",
+        "report_month",
+    }
+    for key in list(st.session_state):
+        if key in private_state or key.startswith("edit_date_"):
+            st.session_state.pop(key, None)
+
+
+database_url = _configured_database_url()
+if not database_url or not database_url.startswith(("postgresql://", "postgres://")):
+    st.title("MoneyMate")
+    st.error("Configure a PostgreSQL connection before starting MoneyMate.")
+    st.markdown("Add this to `.streamlit/secrets.toml` locally or to Streamlit Cloud Secrets:")
+    st.code(
+        '[database]\nurl = "postgresql://DB_USER:DB_PASSWORD@DB_HOST:5432/DB_NAME?sslmode=require"',
+        language="toml",
+    )
+    st.stop()
+database_fingerprint = hashlib.sha256(database_url.encode("utf-8")).hexdigest()
+
+try:
+    auth_service = _cached_auth_service(database_url)
+except psycopg.Error:
+    st.title("MoneyMate")
+    st.error("Could not connect to PostgreSQL. Verify the configured database URL and availability.")
+    st.stop()
+
+if (
+    "account" in st.session_state
+    and st.session_state.get("auth_database_fingerprint") != database_fingerprint
+):
+    _clear_auth_session()
+elif "account" not in st.session_state and "manager" in st.session_state:
+    _clear_auth_session()
+
+if "account" in st.session_state:
+    if time.time() - st.session_state.get("last_activity", 0) > SESSION_IDLE_TIMEOUT:
+        _clear_auth_session()
+        st.session_state["auth_notice"] = "Your session expired due to inactivity. Please log in again."
+    else:
+        st.session_state["last_activity"] = time.time()
+
+manager = st.session_state.get("manager")
+
+
 def _shift_month(month: date, months_back: int) -> date:
     absolute_month = month.year * 12 + month.month - 1 - months_back
     year, zero_based_month = divmod(absolute_month, 12)
     return date(year, zero_based_month + 1, 1)
-
-
-def _seed_demo(manager: ExpenseManager) -> None:
-    today = date.today()
-    samples = [
-        (0, 2, "food", "Groceries", "82.45"),
-        (0, 5, "transport", "Monthly transit pass", "54.00"),
-        (0, 9, "dining", "Dinner with friends", "38.60"),
-        (0, 13, "utilities", "Internet bill", "64.99"),
-        (0, 18, "food", "Market and pantry", "46.20"),
-        (1, 4, "transport", "Ride share", "18.75"),
-        (1, 11, "shopping", "Household essentials", "72.30"),
-        (2, 7, "dining", "Lunch", "24.50"),
-    ]
-    for months_back, day, category, description, amount in samples:
-        month = _shift_month(today, months_back)
-        if months_back == 0:
-            day = min(day, today.day)
-        expense_date = date(month.year, month.month, min(day, 28))
-        manager.add_expense(amount, category, description, expense_date.isoformat())
-    for category, amount in (
-        ("food", "400"),
-        ("transport", "180"),
-        ("dining", "150"),
-        ("utilities", "220"),
-        ("shopping", "250"),
-    ):
-        manager.set_budget(category, amount)
-
-
-def _replace_workspace(with_demo: bool) -> None:
-    current = st.session_state.get("manager")
-    if current is not None:
-        current.close()
-    manager = ExpenseManager(":memory:", check_same_thread=False)
-    if with_demo:
-        _seed_demo(manager)
-    st.session_state["manager"] = manager
-    st.session_state.pop("pending_delete_id", None)
-
-
-if "manager" not in st.session_state:
-    _replace_workspace(with_demo=True)
-
-manager = st.session_state["manager"]
 
 
 def _money(cents: int) -> str:
@@ -138,6 +191,93 @@ def _expense_table(expenses) -> pd.DataFrame:
 def _page_header(title: str, subtitle: str) -> None:
     st.markdown(f'<p class="eyebrow">MONEY MANAGEMENT</p><h1>{title}</h1>', unsafe_allow_html=True)
     st.caption(subtitle)
+
+
+def _start_authenticated_session(account):
+    try:
+        user_manager = ExpenseManager(
+            database_url,
+            check_same_thread=False,
+            user_id=account["id"],
+            initialize_schema=False,
+        )
+    except psycopg.Error:
+        st.error("Your account is valid, but the finance database is currently unavailable.")
+        return False
+    st.session_state["account"] = account
+    st.session_state["manager"] = user_manager
+    st.session_state["auth_database_fingerprint"] = database_fingerprint
+    st.session_state["last_activity"] = time.time()
+    return True
+
+
+def _auth_screen() -> None:
+    left, center, right = st.columns((1, 1.25, 1))
+    with center:
+        st.markdown('<p class="auth-kicker">MONEY MANAGEMENT</p>', unsafe_allow_html=True)
+        st.title("MoneyMate")
+        st.caption("A private space for your finances.")
+        page = st.radio(
+            "Account",
+            ["Log in", "Create account"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="auth_page",
+        )
+        notice = st.session_state.pop("auth_notice", None)
+        if notice:
+            st.info(notice)
+
+        with st.container(border=True):
+            if page == "Log in":
+                st.subheader("Welcome back")
+                st.caption("Log in to see your personal dashboard.")
+                with st.form("login_form", clear_on_submit=True):
+                    email = st.text_input("Email", key="login_email")
+                    password = st.text_input("Password", type="password", key="login_password")
+                    submitted = st.form_submit_button("Log in", type="primary")
+                if submitted:
+                    try:
+                        account = auth_service.authenticate(email, password)
+                    except psycopg.Error:
+                        st.error("Unable to verify your account right now. Please try again.")
+                    else:
+                        if account is None:
+                            st.error("Email or password is incorrect.")
+                        elif _start_authenticated_session(account):
+                            st.rerun()
+            else:
+                st.subheader("Create your account")
+                st.caption("Your expenses and budgets are saved to your account.")
+                with st.form("signup_form", clear_on_submit=True):
+                    full_name = st.text_input("Full name", key="signup_name")
+                    email = st.text_input("Email", key="signup_email")
+                    password = st.text_input(
+                        "Password",
+                        type="password",
+                        help="Use 12 to 128 characters.",
+                        key="signup_password",
+                    )
+                    confirmation = st.text_input(
+                        "Confirm password",
+                        type="password",
+                        key="signup_password_confirmation",
+                    )
+                    submitted = st.form_submit_button("Create account", type="primary")
+                if submitted:
+                    if password != confirmation:
+                        st.error("The passwords do not match.")
+                    else:
+                        try:
+                            account = auth_service.register(full_name, email, password)
+                        except ValueError as error:
+                            st.error(str(error))
+                        except psycopg.Error:
+                            st.error("Unable to create your account right now. Please try again.")
+                        else:
+                            if _start_authenticated_session(account):
+                                st.rerun()
+        st.caption("Your account data is private to your login and stored in PostgreSQL.")
 
 
 def _dashboard() -> None:
@@ -528,40 +668,43 @@ def _reports_page() -> None:
 
 
 def _settings_page() -> None:
-    _page_header("Settings", "Manage this browser session's workspace.")
-    st.subheader("Private, session-isolated workspace")
-    st.write(
-        "Your workspace uses an in-memory SQLite database tied to this Streamlit session. "
-        "Visitors have separate workspaces; records are not written to the server's shared "
-        "personal database and are cleared when the session ends. Download a CSV backup "
-        "before leaving if you want to keep your data."
+    account = st.session_state["account"]
+    _page_header("Settings", "Manage your account and data.")
+    st.subheader("Account")
+    st.write(f"**Name:** {account['full_name']}")
+    st.write(f"**Email:** {account['email']}")
+    st.info(
+        "Your expenses, budgets, reports, and CSV operations are scoped to this account "
+        "and stored persistently in PostgreSQL."
     )
-    st.info("A sample workspace is loaded automatically when a new session starts.")
-    first, second = st.columns(2)
-    with first:
-        if st.button("Restore sample data", type="primary"):
-            _replace_workspace(with_demo=True)
-            st.success("Sample workspace restored.")
-            st.rerun()
-    with second:
-        if st.button("Start with a blank workspace"):
-            _replace_workspace(with_demo=False)
-            st.success("Blank workspace created for this session.")
-            st.rerun()
+    st.caption("For safety, sign out when using a shared device.")
 
+
+if "account" in st.session_state and manager is None:
+    _clear_auth_session()
 
 with st.sidebar:
     st.markdown("## 💸 MoneyMate")
-    st.caption("Personal spending, made clear.")
-    page = st.radio(
-        "Navigation",
-        ["Dashboard", "Expenses", "Budgets", "Reports", "Settings"],
-        label_visibility="collapsed",
-    )
-    st.divider()
-    st.caption("Demo workspace · private to this session")
+    st.caption("Personal finance, made clear.")
+    if "account" in st.session_state:
+        st.caption(f"Signed in as {st.session_state['account']['full_name']}")
+        page = st.radio(
+            "Navigation",
+            ["Dashboard", "Expenses", "Budgets", "Reports", "Settings"],
+            label_visibility="collapsed",
+        )
+        st.divider()
+        if st.button("Log out", use_container_width=True):
+            _clear_auth_session()
+            st.session_state["auth_notice"] = "You have been logged out."
+            st.rerun()
+    else:
+        page = None
+        st.caption("Sign in to access your private finance workspace.")
 
-if page == "Dashboard":
+if page is None:
+    _auth_screen()
+elif page == "Dashboard":
     _dashboard()
 elif page == "Expenses":
     _expenses_page()

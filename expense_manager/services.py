@@ -36,21 +36,45 @@ def _row_to_expense(r) -> Expense:
 
 
 class ExpenseManager:
-    def __init__(self, db_path=None, check_same_thread=True):
-        self.conn = connect(db_path, check_same_thread=check_same_thread)
+    def __init__(
+        self,
+        db_path=None,
+        check_same_thread=True,
+        user_id=None,
+        initialize_schema=True,
+    ):
+        self.conn = connect(
+            db_path,
+            check_same_thread=check_same_thread,
+            initialize_schema=initialize_schema,
+        )
+        self.user_id = user_id
+        if user_id is not None and getattr(self.conn, "is_postgres", False):
+            self.conn.set_user_id(user_id)
 
     # ---------- CRUD ----------
     def add_expense(self, amount, category, description="", date=None) -> Expense:
         cents, cat, d = to_cents(amount), _norm_cat(category), _norm_date(date)
-        cur = self.conn.execute(
-            "INSERT INTO expenses (amount_cents, category, description, date) VALUES (?,?,?,?)",
-            (cents, cat, description.strip(), d),
-        )
+        if self.user_id is None:
+            cur = self.conn.execute(
+                "INSERT INTO expenses (amount_cents, category, description, date) VALUES (?,?,?,?)",
+                (cents, cat, description.strip(), d),
+            )
+        else:
+            cur = self.conn.execute(
+                "INSERT INTO expenses (user_id, amount_cents, category, description, date) "
+                "VALUES (?,?,?,?,?)",
+                (self.user_id, cents, cat, description.strip(), d),
+            )
         self.conn.commit()
         return Expense(cur.lastrowid, cents, cat, description.strip(), d)
 
     def get_expense(self, expense_id: int) -> Expense:
-        r = self.conn.execute("SELECT * FROM expenses WHERE id=?", (expense_id,)).fetchone()
+        sql, params = "SELECT * FROM expenses WHERE id=?", [expense_id]
+        if self.user_id is not None:
+            sql += " AND user_id=?"
+            params.append(self.user_id)
+        r = self.conn.execute(sql, params).fetchone()
         if r is None:
             raise KeyError(f"Expense {expense_id} not found")
         return _row_to_expense(r)
@@ -61,10 +85,12 @@ class ExpenseManager:
         cat = _norm_cat(category) if category is not None else current.category
         desc = description.strip() if description is not None else current.description
         d = _norm_date(date) if date is not None else current.date
-        self.conn.execute(
-            "UPDATE expenses SET amount_cents=?, category=?, description=?, date=? WHERE id=?",
-            (cents, cat, desc, d, expense_id),
-        )
+        sql = "UPDATE expenses SET amount_cents=?, category=?, description=?, date=? WHERE id=?"
+        params = [cents, cat, desc, d, expense_id]
+        if self.user_id is not None:
+            sql += " AND user_id=?"
+            params.append(self.user_id)
+        self.conn.execute(sql, params)
         self.conn.commit()
         return Expense(expense_id, cents, cat, desc, d)
 
@@ -75,6 +101,9 @@ class ExpenseManager:
 
     def list_expenses(self, category=None, month=None, start=None, end=None, search=None):
         sql, params = "SELECT * FROM expenses WHERE 1=1", []
+        if self.user_id is not None:
+            sql += " AND user_id=?"
+            params.append(self.user_id)
         if category:
             sql += " AND category=?"; params.append(_norm_cat(category))
         if month:
@@ -91,50 +120,96 @@ class ExpenseManager:
     # ---------- Budgets ----------
     def set_budget(self, category, monthly_limit) -> None:
         cat, cents = _norm_cat(category), to_cents(monthly_limit)
-        self.conn.execute(
-            "INSERT INTO budgets (category, monthly_limit_cents) VALUES (?,?) "
-            "ON CONFLICT(category) DO UPDATE SET monthly_limit_cents=excluded.monthly_limit_cents",
-            (cat, cents),
-        )
+        if self.user_id is None:
+            self.conn.execute(
+                "INSERT INTO budgets (category, monthly_limit_cents) VALUES (?,?) "
+                "ON CONFLICT(category) DO UPDATE SET monthly_limit_cents=excluded.monthly_limit_cents",
+                (cat, cents),
+            )
+        else:
+            self.conn.execute(
+                "INSERT INTO budgets (user_id, category, monthly_limit_cents) VALUES (?,?,?) "
+                "ON CONFLICT(user_id, category) "
+                "DO UPDATE SET monthly_limit_cents=excluded.monthly_limit_cents",
+                (self.user_id, cat, cents),
+            )
         self.conn.commit()
 
     def remove_budget(self, category) -> None:
-        self.conn.execute("DELETE FROM budgets WHERE category=?", (_norm_cat(category),))
+        sql, params = "DELETE FROM budgets WHERE category=?", [_norm_cat(category)]
+        if self.user_id is not None:
+            sql += " AND user_id=?"
+            params.append(self.user_id)
+        self.conn.execute(sql, params)
         self.conn.commit()
 
     def budget_status(self, month=None):
         m = _norm_month(month)
-        rows = self.conn.execute(
-            """SELECT b.category, b.monthly_limit_cents,
-                      COALESCE(SUM(e.amount_cents),0) AS spent
-               FROM budgets b
-               LEFT JOIN expenses e
-                 ON e.category=b.category AND substr(e.date,1,7)=?
-               GROUP BY b.category ORDER BY b.category""",
-            (m,),
-        ).fetchall()
+        if self.user_id is None:
+            rows = self.conn.execute(
+                """SELECT b.category, b.monthly_limit_cents,
+                          COALESCE(SUM(e.amount_cents),0) AS spent
+                   FROM budgets b
+                   LEFT JOIN expenses e
+                     ON e.category=b.category AND substr(e.date,1,7)=?
+                   GROUP BY b.category ORDER BY b.category""",
+                (m,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """SELECT b.category, b.monthly_limit_cents,
+                          COALESCE(SUM(e.amount_cents),0) AS spent
+                   FROM budgets b
+                   LEFT JOIN expenses e
+                     ON e.user_id=b.user_id AND e.category=b.category
+                    AND substr(e.date,1,7)=?
+                   WHERE b.user_id=?
+                   GROUP BY b.user_id, b.category, b.monthly_limit_cents
+                   ORDER BY b.category""",
+                (m, self.user_id),
+            ).fetchall()
         return [BudgetStatus(r["category"], r["monthly_limit_cents"], r["spent"]) for r in rows]
 
     # ---------- Reports ----------
     def total(self, month=None) -> int:
         sql, params = "SELECT COALESCE(SUM(amount_cents),0) FROM expenses", []
+        if self.user_id is not None:
+            sql += " WHERE user_id=?"
+            params.append(self.user_id)
         if month:
-            sql += " WHERE substr(date,1,7)=?"; params.append(_norm_month(month))
+            sql += " AND " if self.user_id is not None else " WHERE "
+            sql += "substr(date,1,7)=?"
+            params.append(_norm_month(month))
         return self.conn.execute(sql, params).fetchone()[0]
 
     def summary_by_category(self, month=None):
         """Returns [(category, total_cents)] sorted by highest spend."""
         sql, params = "SELECT category, SUM(amount_cents) t FROM expenses", []
+        conditions = []
+        if self.user_id is not None:
+            conditions.append("user_id=?")
+            params.append(self.user_id)
         if month:
-            sql += " WHERE substr(date,1,7)=?"; params.append(_norm_month(month))
+            conditions.append("substr(date,1,7)=?")
+            params.append(_norm_month(month))
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
         sql += " GROUP BY category ORDER BY t DESC"
         return [(r["category"], r["t"]) for r in self.conn.execute(sql, params)]
 
     def monthly_totals(self, year=None):
         year = str(year or _date.today().year)
-        rows = self.conn.execute(
+        sql = (
             "SELECT substr(date,1,7) m, SUM(amount_cents) t FROM expenses "
-            "WHERE substr(date,1,4)=? GROUP BY m ORDER BY m", (year,),
+            "WHERE substr(date,1,4)=?"
+        )
+        params = [year]
+        if self.user_id is not None:
+            sql += " AND user_id=?"
+            params.append(self.user_id)
+        sql += " GROUP BY m ORDER BY m"
+        rows = self.conn.execute(
+            sql, params,
         )
         return [(r["m"], r["t"]) for r in rows]
 
