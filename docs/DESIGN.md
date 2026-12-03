@@ -20,9 +20,9 @@ People often lose track of where their money goes. This project provides a light
 | ID | Requirement |
 |----|-------------|
 | NFR1 | Monetary values must be exact (integer cents) |
-| NFR2 | Data persists locally between sessions (SQLite) |
+| NFR2 | CLI data persists in local SQLite; web accounts persist in PostgreSQL with per-user isolation |
 | NFR3 | Invalid input yields clear errors, never a crash |
-| NFR4 | No third-party runtime dependencies |
+| NFR4 | CLI core uses the Python standard library; the web app uses Streamlit, PostgreSQL, Argon2, and email-validation dependencies |
 | NFR5 | Core logic covered by automated tests |
 
 ## 3. Use Cases
@@ -32,14 +32,22 @@ People often lose track of where their money goes. This project provides a light
 - **UC4 Backup data** – User → `export` / `import` CSV.
 
 ## 4. Architecture
-Three layers: **CLI (presentation) → Services (business logic) → Database (persistence)**. The CLI never touches SQL; services never print. This makes the logic unit-testable and lets a web UI be added later without changing services.
+The CLI and Streamlit UI are presentation layers over shared services. CLI data uses local SQLite; authenticated web sessions use PostgreSQL. Web queries are scoped to the signed-in user and PostgreSQL row-level security enforces the same ownership boundary.
 
 ## 5. Database Design (ER Diagram)
 
 ```mermaid
 erDiagram
+    USERS {
+        int id PK
+        string full_name
+        string email UK
+        string password_hash
+        datetime created_at
+    }
     EXPENSES {
         int id PK
+        int user_id FK
         int amount_cents
         string category
         string description
@@ -47,10 +55,13 @@ erDiagram
         string created_at
     }
     BUDGETS {
+        int user_id PK, FK
         string category PK
         int monthly_limit_cents
     }
-    BUDGETS ||--o{ EXPENSES : "limits (by category name)"
+    USERS ||--o{ EXPENSES : owns
+    USERS ||--o{ BUDGETS : owns
+    BUDGETS ||--o{ EXPENSES : "limits by category and month"
 ```
 
 ## 6. Class Diagram
@@ -69,6 +80,15 @@ classDiagram
         +export_csv()
         +import_csv()
     }
+    class AuthService {
+        +register()
+        +authenticate()
+    }
+    class User {
+        +id
+        +full_name
+        +email
+    }
     class Expense {
         +id
         +amount_cents
@@ -85,6 +105,7 @@ classDiagram
     }
     ExpenseManager ..> Expense : creates
     ExpenseManager ..> BudgetStatus : creates
+    AuthService ..> User : verifies
 ```
 
 ## 7. Key Design Decisions
@@ -92,6 +113,7 @@ classDiagram
 - **SQLite**: serverless, ships with Python, ACID-safe.
 - **Categories normalised to lowercase** so "Food" and "food" aren't split.
 - **Parameterised SQL** everywhere to prevent SQL injection.
+- **Argon2id password hashes** and PostgreSQL row-level security protect user accounts and financial records.
 
 ## 8. Test Plan
 | Area | Tests |
@@ -104,5 +126,7 @@ classDiagram
 | Precision | repeated 0.10 additions equal exactly 0.30 |
 | I/O | CSV round-trip with commas in text |
 | CLI | end-to-end add/list/delete and error exit code |
+| Authentication | Argon2 hashing, invalid credentials, duplicate and invalid registration |
+| Account isolation | Expense, budget, report, and cross-account record separation |
 
-Run: `pytest -v` (14 tests).
+Run: `pytest -v`.

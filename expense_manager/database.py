@@ -1,4 +1,4 @@
-"""SQLite persistence layer."""
+"""SQLite and PostgreSQL persistence layers."""
 import sqlite3
 from pathlib import Path
 
@@ -23,12 +23,16 @@ CREATE TABLE IF NOT EXISTS budgets (
 """
 
 
-def connect(path=None):
-    """Open (and initialise) the database. Pass ':memory:' for tests."""
+def connect(path=None, check_same_thread=True, initialize_schema=True):
+    """Open SQLite or PostgreSQL storage and initialise its schema."""
     path = str(path) if path is not None else str(DEFAULT_DB)
+    if path.startswith(("postgresql://", "postgres://")):
+        from .postgres import connect_postgres
+
+        return connect_postgres(path, initialize_schema=initialize_schema)
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn
